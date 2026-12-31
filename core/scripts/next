@@ -1,0 +1,83 @@
+#!/bin/sh
+# sh で起動し、Python からは起動処理を文字列として読み飛ばす。
+""":"
+if command -v uv >/dev/null 2>&1; then
+    exec uv run --no-project --offline python -B "$0" "$@"
+fi
+exec python3 -B "$0" "$@"
+":"""
+
+import argparse
+
+from github_state import classify, find_milestone, milestone_issues, run, single_issue
+
+
+def summary():
+    milestone = args.milestone_number
+    if args.milestone is not None:
+        milestone = find_milestone(args.milestone)
+    items = (
+        [single_issue(args.issue)]
+        if args.issue is not None
+        else milestone_issues(milestone)
+    )
+    groups: dict[str, list[int]] = {
+        key: []
+        for key in (
+            "ready",
+            "resume",
+            "running",
+            "waiting_checks",
+            "waiting_merge",
+            "blocked",
+        )
+    }
+    waiting = {}
+    difficulty = {}
+    reasons = {}
+    titles = {}
+    seen = set()
+    for repo, issue in items:
+        number = issue["number"]
+        if number in seen:
+            raise SystemExit("取得中に一覧が変化しました。再取得してください。")
+        seen.add(number)
+        if number in args.running:
+            groups["running"].append(number)
+            titles[number] = issue["title"][:100]
+            continue
+        item = classify(repo, issue, milestone)
+        groups.setdefault(item["status"], []).append(item["issue"])
+        if item["status"] in ("ready", "resume", "waiting_merge"):
+            difficulty[number] = item["difficulty"]
+        if item["status"] in ("ready", "resume"):
+            titles[number] = issue["title"][:100]
+        if "reason" in item:
+            reasons[number] = item["reason"]
+        if "waiting" in item:
+            waiting[item["issue"]] = item["waiting"]
+    # 起動後に完了した番号と、対象の Milestone から外れた番号。
+    unlisted = sorted(set(args.running) - seen) if milestone is not None else []
+    return {
+        **({} if milestone is None else {"milestone": milestone}),
+        **{key: sorted(ids) for key, ids in groups.items()},
+        "dependencies": waiting,
+        "difficulty": difficulty,
+        "reasons": reasons,
+        "titles": titles,
+        **({"unlisted": unlisted} if unlisted else {}),
+    }
+
+
+parser = argparse.ArgumentParser(
+    description="指定した Milestone または Issue の進行状況と、担当の割り当てに必要な項目を返す。"
+)
+target = parser.add_mutually_exclusive_group(required=True)
+target.add_argument("--issue", type=int)
+target.add_argument("--milestone", help="Milestone 名。結果に番号を含める")
+target.add_argument("--milestone-number", type=int, help="開始時に確認した番号")
+parser.add_argument(
+    "--running", type=int, nargs="+", default=[], help="起動済みの Issue 番号"
+)
+args = parser.parse_args()
+run(summary)

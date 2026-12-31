@@ -1,0 +1,85 @@
+#!/bin/sh
+# sh で起動し、Python からは起動処理を文字列として読み飛ばす。
+""":"
+if command -v uv >/dev/null 2>&1; then
+    exec uv run --no-project --offline python -B "$0" "$@"
+fi
+exec python3 -B "$0" "$@"
+":"""
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIMIT = 10
+
+
+def entries(folder):
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    for path in sorted(folder.iterdir()):
+        if not path.name.startswith(".") and not path.is_symlink():
+            yield path
+
+
+def tips(path):
+    """コード例を除く第 2 見出しで区切る。見出しがなければ全体を扱う。"""
+    start, title, fence = 0, path.stem, ""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, 1):
+        if fence:
+            marker = line.strip()
+            if marker.startswith(fence) and not marker.strip(fence[0]):
+                fence = ""
+        elif opening := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
+            fence = opening.group(1)
+        elif line.startswith("## "):
+            if start:
+                yield start, title, "\n".join(lines[start - 1 : number - 1])
+            start, title = number, line[3:].strip()
+    if lines:
+        start = start or 1
+        yield start, title, "\n".join(lines[start - 1 :])
+
+
+def sources():
+    for path in entries(ROOT / "knowledge"):
+        if path.suffix == ".md" and path.is_file():
+            for line, title, body in tips(path):
+                yield path, line, title, path.stem, body
+    agents = ROOT / ".agents"
+    if agents.is_symlink():
+        return
+    for folder in entries(agents / "skills"):
+        path = folder / "SKILL.md"
+        if not path.is_symlink() and path.is_file():
+            yield path, 1, folder.name, folder.name, path.read_text(encoding="utf-8")
+
+
+def search(terms):
+    matches: list[dict[str, object]] = []
+    for path, line, title, topic, body in sources():
+        text = (topic + "\n" + body).casefold()
+        if not all(term in text for term in terms):
+            continue
+        if len(matches) == LIMIT:
+            return {"matches": matches, "more": True}
+        matches.append(
+            {"path": str(path.relative_to(ROOT)), "line": line, "title": title[:100]}
+        )
+    return {"matches": matches, "more": False}
+
+
+parser = argparse.ArgumentParser(
+    description="指定語をすべて含む Tips と共通 Skill の場所を最大 10 件返す。"
+)
+parser.add_argument("terms", nargs="+", help="作業名、技術名、エラーの一部など")
+terms = [term.strip().casefold() for term in parser.parse_args().terms]
+if not all(terms):
+    parser.error("空の検索語は指定できません")
+try:
+    print(json.dumps(search(terms), ensure_ascii=False, separators=(",", ":")))
+except (OSError, UnicodeError):
+    parser.exit(1, "知識の検索に失敗しました。権限と文字コードを確認してください。\n")
