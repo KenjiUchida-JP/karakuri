@@ -238,7 +238,9 @@ class TestInstall(unittest.TestCase):
             ).stdout
 
         self.assertEqual(json.loads(run("route", "codex", "標準"))["status"], "assign")
-        self.assertEqual(len(json.loads(run("knowledge", "HTTP 404"))["matches"]), 2)
+        subprocess.run(["git", "init", "-q", self.project], check=True)
+        found = json.loads(run("knowledge", "HTTP 404"))
+        self.assertEqual((len(found["skills"]), len(found["tips"])), (1, 1))
         link = self.project / ".claude/skills/http-check"
         run("sync-skills", "--dry-run")
         self.assertFalse(link.exists())

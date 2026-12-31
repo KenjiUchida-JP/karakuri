@@ -23,7 +23,7 @@ def page(nodes, more=False):
 
 
 def data(**fields):
-    return {"data": {"repository": {**REPO, **fields}}}
+    return {"data": {"repository": {**REPO, "refs": connection(), **fields}}}
 
 
 def stage(nodes, more=False, state="OPEN", number=9):
@@ -212,7 +212,9 @@ class TestCli(unittest.TestCase):
                     )
                     uv.chmod(0o700)
                 for command in (
+                    "claim",
                     "next",
+                    "progress",
                     "status",
                     "check-setup",
                     "dashboard",
@@ -441,19 +443,19 @@ class TestCli(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["status"], "ready")
 
     def test_single_issue_minimal_output(self):
-        repo = {**REPO, "issue": issue(prs=connection(pr()), body="PRIVATE")}
-        responses = {"items1": {"data": {"repository": repo}}}
+        item = issue(prs=connection(pr()), body="PRIVATE")
+        responses = {"items1": data(issue=item)}
         for command, args in [("status", ["42"]), ("next", ["--issue", "42"])]:
             result = self.invoke(command, *args, responses=responses)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("PRIVATE", result.stdout)
-            data = json.loads(result.stdout)
+            output = json.loads(result.stdout)
             if command == "status":
                 self.assertEqual(
-                    (data["pr"], data["head"], data["ci"]), (58, "abc", "SUCCESS")
+                    (output["pr"], output["head"], output["ci"]), (58, "abc", "SUCCESS")
                 )
             else:
-                self.assertEqual(data["waiting_merge"], [42])
+                self.assertEqual(output["waiting_merge"], [42])
 
     def test_api_failures_do_not_look_like_an_empty_queue(self):
         for responses in [

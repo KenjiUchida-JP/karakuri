@@ -5,6 +5,22 @@ import json
 from test_github_state import connection, issue, pr
 from test_setup import InstalledProject
 
+RULES = [
+    {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+    {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": True,
+            "required_status_checks": [{"context": "test"}],
+        },
+    },
+]
+
+
+def commits(*contexts, **changes):
+    rollup = {"contexts": {**connection(*contexts), **changes}}
+    return {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
+
 
 class TestBranches(InstalledProject):
     def prepare(self, same_line=True):
@@ -28,10 +44,27 @@ class TestBranches(InstalledProject):
         self.bin.mkdir()
         self.env["PATH"] = str(self.bin) + ":" + self.env["PATH"]
         gh = self.bin / "gh"
-        gh.write_text('#!/bin/sh\ncat "$(dirname "$0")/response"\n')
+        gh.write_text(
+            '#!/bin/sh\ndir=$(dirname "$0")\n'
+            'case "$*" in\n'
+            '"api repos/"*) [ -f "$dir/rules" ] || { echo "HTTP 403" >&2; exit 1; }\n'
+            '    cat "$dir/rules" ;;\n'
+            '*"reviewThreads"*) cat "$dir/merge" ;;\n'
+            '*) cat "$dir/response" ;;\n'
+            "esac\n"
+        )
         gh.chmod(0o700)
 
-    def status(self, default="develop", branch="issue-42", verified=None, **changes):
+    def status(
+        self,
+        default="develop",
+        branch="issue-42",
+        verified=None,
+        base=None,
+        rules=RULES,
+        merge=None,
+        **changes,
+    ):
         request = pr(baseRefName=default, headRefName=branch)
         request["headRefOid"] = self.head
         request["commits"]["nodes"][0]["commit"]["oid"] = self.head
@@ -39,13 +72,37 @@ class TestBranches(InstalledProject):
         repo = {
             "nameWithOwner": "test/project",
             "defaultBranchRef": {"name": default, "target": {"oid": self.base}},
-            "issue": issue(prs=connection(request)),
         }
-        (self.bin / "response").write_text(json.dumps({"data": {"repository": repo}}))
+        final = {
+            "ref": {"branchProtectionRule": None, "refUpdateRule": None},
+            "pullRequest": {
+                "headRefOid": self.head,
+                "reviewThreads": connection({"isResolved": True}),
+                "commits": commits({"name": "test", "conclusion": "SUCCESS"}),
+            },
+            **(merge or {}),
+        }
+        for name, body in [
+            ("response", {**repo, "issue": issue(prs=connection(request))}),
+            ("merge", {**repo, **final}),
+        ]:
+            text = json.dumps({"data": {"repository": body}})
+            (self.bin / name).write_text(text)
+        (self.bin / "rules").unlink(missing_ok=True)
+        if rules is not None:
+            (self.bin / "rules").write_text(json.dumps(rules))
         response = self.run_command(
-            ".harness/scripts/status", "42", "--check-merge", verified or self.head
+            ".harness/scripts/status",
+            "42",
+            "--check-merge",
+            verified or self.head,
+            base or self.base,
+            check=False,
         )
-        return json.loads(response.stdout)
+        result = json.loads(response.stdout)
+        # 終了値だけでも、条件を満たさない PR のマージを止められる。
+        self.assertEqual(response.returncode == 0, result["status"] == "waiting_merge")
+        return result
 
     def sync(self, number="42", head=None, base=None):
         return self.run_command(
@@ -99,6 +156,117 @@ class TestBranches(InstalledProject):
         self.assertEqual(self.status(verified=self.base)["reason"], "stale_head")
         self.base = "b" * 40
         self.assertEqual(self.status()["reason"], "history_missing")
+
+    def ready(self):
+        """最新の develop を取り込み済みで、検証も済んだ状態にする。"""
+        self.prepare(same_line=False)
+        self.sync()
+        self.git("commit", "-q", "-m", "merge")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.status()["status"], "waiting_merge")
+
+    def test_a_verified_base_must_match_even_when_history_is_complete(self):
+        self.ready()
+        result = self.status(base="b" * 40)
+        self.assertEqual(
+            (result["status"], result["reason"]), ("blocked", "stale_base")
+        )
+
+    def test_merge_requires_confirmed_protection(self):
+        self.ready()
+        checks = RULES[1]["parameters"]
+        for rules, missing in [
+            (None, ["pull_request", "required_checks", "up_to_date"]),
+            ([], ["pull_request", "required_checks", "up_to_date"]),
+            (RULES[:1], ["required_checks", "up_to_date"]),
+            (RULES[1:], ["pull_request"]),
+            (
+                [
+                    RULES[0],
+                    {
+                        "type": "required_status_checks",
+                        "parameters": {
+                            **checks,
+                            "strict_required_status_checks_policy": False,
+                        },
+                    },
+                ],
+                ["up_to_date"],
+            ),
+        ]:
+            with self.subTest(missing=missing):
+                result = self.status(rules=rules)
+                self.assertEqual(result["reason"], "protection_unverified")
+                self.assertEqual(result["missing"], missing)
+
+    def test_classic_protection_is_accepted_only_when_strict_is_visible(self):
+        self.ready()
+        visible = {
+            "requiredStatusCheckContexts": ["test"],
+            "requiredApprovingReviewCount": 0,
+        }
+        rule = {
+            "requiredStatusCheckContexts": ["test"],
+            "requiresApprovingReviews": True,
+            "requiresStrictStatusChecks": True,
+        }
+        for ref, reason in [
+            ({"branchProtectionRule": rule, "refUpdateRule": visible}, None),
+            (
+                {"branchProtectionRule": None, "refUpdateRule": visible},
+                "protection_unverified",
+            ),
+            (None, "protection_unverified"),
+        ]:
+            result = self.status(rules=[], merge={"ref": ref})
+            self.assertEqual(result.get("reason"), reason)
+
+    def test_required_checks_must_have_actually_succeeded(self):
+        self.ready()
+
+        def reason(*contexts, **changes):
+            pull = {
+                "headRefOid": self.head,
+                "reviewThreads": connection(),
+                "commits": commits(*contexts, **changes),
+            }
+            return self.status(merge={"pullRequest": pull}).get("reason")
+
+        success = {"name": "test", "conclusion": "SUCCESS"}
+        skipped = {"name": "test", "conclusion": "SKIPPED"}
+        self.assertIsNone(reason(skipped, success))
+        self.assertIsNone(reason({"context": "test", "state": "SUCCESS"}))
+        self.assertEqual(reason(), "required_checks")
+        self.assertEqual(reason(skipped), "required_checks")
+        self.assertEqual(
+            reason({"name": "other", "conclusion": "SUCCESS"}), "required_checks"
+        )
+        self.assertEqual(
+            reason({"name": "test", "conclusion": None}), "required_checks"
+        )
+        self.assertEqual(reason(success, totalCount=101), "incomplete")
+
+    def test_open_discussions_and_late_changes_stop_the_merge(self):
+        self.ready()
+        pull = {
+            "headRefOid": self.head,
+            "commits": commits({"name": "test", "conclusion": "SUCCESS"}),
+        }
+        for change, reason in [
+            (
+                {"reviewThreads": connection({"isResolved": False})},
+                "unresolved_threads",
+            ),
+            (
+                {"reviewThreads": {"totalCount": 101, "nodes": []}},
+                "incomplete",
+            ),
+            ({"headRefOid": "c" * 40, "reviewThreads": connection()}, "stale_head"),
+        ]:
+            result = self.status(merge={"pullRequest": {**pull, **change}})
+            self.assertEqual((result["status"], result["reason"]), ("blocked", reason))
+        moved = {"defaultBranchRef": {"name": "develop", "target": {"oid": "c" * 40}}}
+        self.assertEqual(self.status(merge=moved)["reason"], "stale_base")
 
     def test_abort_safely_preserves_both_commits(self):
         self.prepare()

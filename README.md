@@ -25,7 +25,7 @@ flowchart LR
 
 **中断後の再開**　各担当は調査の詳細やログを手元に留め、進行役に番号と結果だけを短く返す。別のセッションでも同じ対象で `/build` を実行すれば、Issue・PR と既存のブランチから作業を再開できる。
 
-**知識の引き継ぎ**　たとえば並行テストでポートの衝突が繰り返し起きたら、Worker が症状と確認済みの解決策を `knowledge/` に残し、修正と同じ PR で共有する。次の担当は `.harness/scripts/knowledge EADDRINUSE` のように[エラー名で検索できる](core/GUIDE.md#過去の知識を探す)。判断を伴う定型作業は共通 Skill にまとめ、自動化できるものはテストやスクリプトにする。
+**過去の知識の活用**　ローカルに解決策をため込まず、必要なときに探す。たとえばポートの衝突が起きたら、`.harness/scripts/knowledge EADDRINUSE` で現在のコード、Git 履歴、過去の PR・Issue を[まとめて調べ](core/GUIDE.md#過去の知識を探す)、今も使える解決策か確かめる。解決の経緯は PR に書き、再発の防止はテストやスクリプト、判断を伴う反復作業は共通 Skill にする。
 
 ## 2. インストール
 
@@ -61,7 +61,7 @@ sh .agents/skills/kickoff/scripts/check-docs.sh HEAD
 
 | 導入先 | 用途 |
 |---|---|
-| `.harness/scripts/`、`.harness/models/` | 着手判定、導入状態の検査、GitHub の利用環境の診断、難易度によるモデル選択、知識検索、レポートなど |
+| `.harness/scripts/`、`.harness/models/` | 着手判定、担当の重複防止、導入状態の検査、GitHub の利用環境の診断、難易度によるモデル選択、進行状況の表示、過去の PR などの検索、レポートなど |
 | `.harness/agents/`、`.harness/verify.md` | Worker と Planner の共通指示、共通の検証手順 |
 | `.harness/environment.md`、`.harness/examples/security.yml` | 開発環境の選定・構築・検査と、任意の CI 設定例 |
 | `.harness/writing.md` | 読者に合わせた執筆・推敲と、文章の確認手順 |
@@ -97,13 +97,17 @@ sh .agents/skills/kickoff/scripts/check-docs.sh HEAD
 
 標準は **`issue-<番号> → develop → main`**。GitHub の既定ブランチを `develop` にして、開発 PR が入るたびに Issue の完了と後続作業の開始を判定する。`main` は本番用に保護する。`/kickoff` で [ブランチ戦略](core/GUIDE.md#ブランチ戦略) を確認し、既定や保護設定、CI とデプロイの対象を揃える。導入・更新だけで GitHub の設定は変わらない。
 
-`/build` は作業ブランチへのコミット、push、PR の作成・更新を含む。**develop へのマージも任せる場合だけ** `/build 商品検索 マージまで` と指定する。マージは 1 件ずつ行い、競合や遅れは元の担当が同じ PR で解消・再検証する。仕様の判断が必要な場合は、その Issue を保留する。自分でマージした場合は、同じ Milestone で再実行すると後続の作業に進む。
+`/build` は作業ブランチへのコミット、push、PR の作成・更新を含む。**develop へのマージも任せる場合だけ** `/build 商品検索 マージまで` と指定する。マージは 1 件ずつ行い、競合や遅れは元の担当が同じ PR で解消・再検証する。マージの直前に、検証した版、必須 CI、承認、ブランチ保護を[スクリプトで確認](core/GUIDE.md#並列作業と競合)し、1 つでも確認できなければ人に委ねる。仕様の判断が必要な場合は、その Issue を保留する。自分でマージした場合は、同じ Milestone で再実行すると後続の作業に進む。
 
 MVP などを本番に出すときだけ [`/release`](skills/release/SKILL.md) を実行する。承認、main へのマージ、タグ付けと公開は人が行う。既存の単一ブランチ運用などを継続する場合はマージを人に委ねる。
+
+`/build` は着手前に GitHub で[担当権を取得](core/GUIDE.md#担当の重複を防ぐ)するため、別の端末や AI で同時に実行しても、同じ Issue の実装は重複しない。途中で強制終了すると担当権が残るので、ほかで動いていないことを確認して解放する。
 
 同時に動かす Worker は 3 名まで。`/build 商品検索 並列=2` のように変更できる。途中で Issue を別の Milestone に移すか Milestone を閉じると、その Issue の新たな割り当てとマージは止まる。
 
 Worker は変更点・検証結果・未確認事項をメインの作業ツリーの `.reports/pr-<PR 番号>/index.html` にまとめる。ユーザーはこのレポートを読み、成果物を試して Milestone を閉じる。詳しい手順は導入先の `.harness/GUIDE.md` を参照する。
+
+Milestone の進み具合と、止まっている原因は `.harness/scripts/progress --milestone "商品検索"` で確認できる。
 
 GitHub の操作で止まったときは `.harness/scripts/doctor` を実行する。認証、権限、通信、利用上限などの原因と対処を表示する。GitHub への書き込みは行わない。解消後に同じ `/build` で再開できる。
 
@@ -138,7 +142,7 @@ sh ~/tools/harness/install.sh --update
 - **共通部分**　前回配布分の内容と照合して更新する。プロジェクト側だけで変更したモデル設定などは維持する。両方で異なる変更があれば、対象のパスを表示し、全体の書き込みを始めずに停止する。競合時は独自の変更を別途保全し、競合箇所を前回配布分か新版に合わせてから再実行する。更新後に必要な独自設定を戻して検証する。
 - **共同管理**　`AGENTS.md`・`CLAUDE.md`・`.gitignore` は `harness:begin` と `harness:end` の間だけを更新する。独自の設定は区間外に書く。
 - **初回のみ**　`verify` Skill（プロジェクト固有の検証コマンド）、プロジェクト文書、PR のひな形、Claude Code の設定は初回に存在しない場合だけ作成する。更新時に削除済みの任意文書を復元しない。共通の検証手順は `.harness/verify.md` として更新するため、独自の `verify` Skill があるプロジェクトにも届く。
-- **プロジェクト固有の資産**　学習した Skill、`knowledge/`、CI、アプリケーションのコード、テスト、独自の `scripts/` は上書きしない。配布対象から外れたファイルや古いリンクは自動削除しない。
+- **プロジェクト固有の資産**　追加した Skill、既存の `knowledge/`、CI、アプリケーションのコード、テスト、独自の `scripts/` は上書きしない。配布対象から外れたファイルや古いリンクは自動削除しない。
 
 配布記録のない既存の `.harness/` や古いバージョンへの更新は受け付けない。
 
