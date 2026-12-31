@@ -56,7 +56,10 @@ def files():
         "scripts/runtime",
         "scripts/security",
         "scripts/github_state.py",
+        "scripts/queue_state.py",
+        "scripts/claim",
         "scripts/next",
+        "scripts/progress",
         "scripts/status",
         "scripts/sync-branch",
         "scripts/route",
@@ -66,6 +69,7 @@ def files():
         "scripts/report",
         "scripts/report.html",
         "scripts/dashboard",
+        "scripts/worktree_state.py",
     ):
         yield ".harness/" + name, "core/" + name
     for skill in SKILLS:

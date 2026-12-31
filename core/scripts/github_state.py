@@ -5,10 +5,14 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 DIFFICULTIES = ("軽い", "標準", "難しい")
 
 PRS = "closedByPullRequestsReferences"
+# 担当権を表すブランチ。この下に issue-<番号> を作る。
+CLAIMS = "refs/heads/harness-claim/"
+CLAIM_FIELDS = f'refs(refPrefix: "{CLAIMS}", first: 100) {{ nodes {{ name }} }}'
 PR_FIELDS = """
     number state baseRefName headRefName headRefOid isDraft isCrossRepository
     repository { nameWithOwner }
@@ -121,6 +125,18 @@ def gh(*args):
     return result.stdout
 
 
+def read(*args):
+    """読み取りは重複しても影響がないため、一時的な通信障害だけ 2 回まで再試行する。"""
+    for delay in (1, 2):
+        try:
+            return gh(*args)
+        except GitHubError as error:
+            if not error.retry:
+                raise
+            time.sleep(delay)
+    return gh(*args)
+
+
 def query(fields, **variables):
     declarations = ""
     args = ["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}"]
@@ -136,15 +152,7 @@ def query(fields, **variables):
             }}
         }}
     """
-    # 読み取りは重複しても影響がないため、一時的な通信障害だけ 2 回まで再試行する。
-    for delay in (1, 2, None):
-        try:
-            response = gh(*args, "-f", "query=" + request)
-            break
-        except GitHubError as error:
-            if not error.retry or delay is None:
-                raise
-            time.sleep(delay)
+    response = read(*args, "-f", "query=" + request)
     try:
         return json.loads(response)["data"]["repository"]
     except (ValueError, KeyError, TypeError):
@@ -200,7 +208,9 @@ def milestone_issues(number):
                 issues(first: 25, CONDITION AFTER) {
                     nodes { FIELDS } pageInfo { hasNextPage endCursor }
                 }
-            }""".replace("CONDITION", condition).replace("FIELDS", FIELDS),
+            } CLAIMS""".replace("CLAIMS", CLAIM_FIELDS)
+            .replace("CONDITION", condition)
+            .replace("FIELDS", FIELDS),
             "milestone",
             "issues",
             number=number,
@@ -212,7 +222,7 @@ def milestone_issues(number):
 
 
 def single_issue(number):
-    repo = query("issue(number: $number) {" + FIELDS + "}", number=number)
+    repo = query(f"issue(number: $number) {{ {FIELDS} }} {CLAIM_FIELDS}", number=number)
     return repo, fill_prs(repo, repo["issue"])
 
 
@@ -311,18 +321,25 @@ def classify(repo, issue, milestone=None):
         return dict(result, reason="difficulty_conflict")
     result["difficulty"] = next(iter(levels), "標準")
 
-    waiting = []
+    external, waiting, unmerged = [], [], []
     for dependency in issue["blockedBy"]["nodes"]:
+        number = dependency["number"]
         if not same_repo(dependency):
-            return dict(result, reason="external_dependency")
-        if (
+            external.append(f"{dependency['repository']['nameWithOwner']}#{number}")
+        elif (
             dependency["state"] != "CLOSED"
             or not complete(dependency["prs"])
             or not merged(dependency)
         ):
-            waiting.append(dependency["number"])
+            waiting.append(number)
+            # 閉じただけの先行 Issue は、待っていても解消しない。
+            if dependency["state"] == "CLOSED" and complete(dependency["prs"]):
+                unmerged.append(number)
+    if external:
+        return dict(result, reason="external_dependency", waiting=sorted(external))
     if waiting:
-        return dict(result, reason="dependency", waiting=sorted(waiting))
+        reason = "dependency_unmerged" if unmerged else "dependency"
+        return dict(result, reason=reason, waiting=sorted(waiting))
 
     prs = [pr for pr in issue["prs"]["nodes"] if pr["state"] != "CLOSED"]
     if not prs:
@@ -367,41 +384,130 @@ def classify(repo, issue, milestone=None):
     )
 
 
-def check_merge(item, verified_head):
-    """取得済みの履歴で、検証した PR に最新の develop が含まれることを確認する。"""
+def ancestry(base, head):
+    """head の履歴に base が含まれない理由を返す。含まれていれば None。"""
+    if not all(re.fullmatch("[0-9a-f]{40}", oid) for oid in (base, head)):
+        return "history_missing"
+    command = ["git", "--no-replace-objects", "merge-base", "--is-ancestor"]
+    try:
+        result = subprocess.run(
+            [*command, base, head], capture_output=True, check=False, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "history_missing"
+    return {0: None, 1: "behind"}.get(result.returncode, "history_missing")
+
+
+def protection(repo):
+    """develop の従来の保護と ruleset から、必須チェックの名前と確認できない保護を返す。"""
+    ref = repo["ref"] or {}
+    # 前者は管理者だけ、後者は閲覧者にも見える。最新化の要否は前者だけが示す。
+    rule = ref.get("branchProtectionRule") or {}
+    visible = ref.get("refUpdateRule") or {}
+    try:
+        path = "repos/{owner}/{repo}/rules/branches/develop?per_page=100"
+        rulesets = json.loads(read("api", path))
+    except GitHubError as error:
+        # 契約や権限により保護を読めない環境では、確認できない項目として扱う。
+        if error.kind not in ("permission", "not_found"):
+            raise
+        rulesets = []
+    checks = [
+        item["parameters"]
+        for item in rulesets
+        if item["type"] == "required_status_checks"
+    ]
+    required = {
+        *(rule.get("requiredStatusCheckContexts") or []),
+        *(visible.get("requiredStatusCheckContexts") or []),
+        *(
+            check["context"]
+            for item in checks
+            for check in item["required_status_checks"]
+        ),
+    }
+    confirmed = {
+        "pull_request": rule.get("requiresApprovingReviews")
+        or visible.get("requiredApprovingReviewCount") is not None
+        or any(item["type"] == "pull_request" for item in rulesets),
+        "required_checks": required,
+        "up_to_date": rule.get("requiresStrictStatusChecks")
+        or any(item["strict_required_status_checks_policy"] for item in checks),
+    }
+    return required, [name for name, value in confirmed.items() if not value]
+
+
+def check_merge(item, verified_head, verified_base):
+    """検証した版と現在の状態を照合し、機械的に分かる条件をすべて確認する。"""
     if item["status"] != "waiting_merge":
         return item
     if "base" not in item:
         return dict(item, status="waiting_checks", reason="manual_merge")
+
+    def hold(reason, **details):
+        return dict(item, status="blocked", reason=reason, **details)
+
     if item["head"] != verified_head:
-        return dict(item, status="blocked", reason="stale_head")
-    if all(re.fullmatch("[0-9a-f]{40}", oid) for oid in (item["base"], verified_head)):
-        try:
-            result = subprocess.run(
-                [
-                    "git",
-                    "--no-replace-objects",
-                    "merge-base",
-                    "--is-ancestor",
-                    item["base"],
-                    verified_head,
-                ],
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return dict(item, status="blocked", reason="history_missing")
-        if result.returncode == 0:
-            return item
-        if result.returncode == 1:
-            return dict(item, status="resume", reason="behind")
-    return dict(item, status="blocked", reason="history_missing")
+        return hold("stale_head")
+    problem = ancestry(item["base"], verified_head)
+    if problem == "behind":
+        return dict(item, status="resume", reason="behind")
+    if problem:
+        return hold(problem)
+    if item["base"] != verified_base:
+        return hold("stale_base")
+
+    repo = query(
+        """ref(qualifiedName: "refs/heads/develop") {
+            branchProtectionRule {
+                requiresApprovingReviews requiresStrictStatusChecks
+                requiredStatusCheckContexts
+            }
+            refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts }
+        }
+        pullRequest(number: $number) {
+            headRefOid
+            reviewThreads(first: 100) { totalCount nodes { isResolved } }
+            commits(last: 1) { nodes { commit { statusCheckRollup {
+                contexts(first: 100) { totalCount nodes {
+                    ... on CheckRun { name conclusion }
+                    ... on StatusContext { context state }
+                } }
+            } } } }
+        }""",
+        number=item["pr"],
+    )
+    pull = repo["pullRequest"]
+    # 判定の間に進んだ版を、検証済みとして扱わない。
+    if pull["headRefOid"] != verified_head:
+        return hold("stale_head")
+    if repo["defaultBranchRef"]["target"]["oid"] != verified_base:
+        return hold("stale_base")
+    threads = pull["reviewThreads"]
+    contexts = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
+    if not complete(threads) or not complete(contexts):
+        return hold("incomplete")
+    required, missing = protection(repo)
+    if missing:
+        return hold("protection_unverified", missing=missing)
+    # スキップされただけのチェックは、実行済みとみなさない。
+    passed = {
+        check.get("name") or check.get("context")
+        for check in contexts["nodes"]
+        if "SUCCESS" in (check.get("conclusion"), check.get("state"))
+    }
+    if required - passed:
+        return hold("required_checks", missing=sorted(required - passed))
+    if not all(thread["isResolved"] for thread in threads["nodes"]):
+        return hold("unresolved_threads")
+    return item
 
 
-def run(command):
+@contextmanager
+def report_failure():
+    """失敗の種類と対処だけを表示して終了する。"""
     try:
-        print(json.dumps(command(), ensure_ascii=False, separators=(",", ":")))
+        yield
     except (
         GitHubError,
         OSError,
@@ -412,3 +518,10 @@ def run(command):
     ) as error:
         kind = error.kind if isinstance(error, GitHubError) else "api_mismatch"
         sys.exit(f"GitHub の操作に失敗しました [{kind}] {ACTIONS[kind]}")
+
+
+def run(command):
+    with report_failure():
+        result = command()
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        return result

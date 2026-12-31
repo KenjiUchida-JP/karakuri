@@ -11,12 +11,9 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 
-
-def output(*command):
-    return subprocess.run(command, capture_output=True, check=True, timeout=10).stdout
+from worktree_state import FAILURES, output, worktrees
 
 
 def sessions():
@@ -54,31 +51,9 @@ def sessions():
         yield f"{label}  {state}" + (f"（{prompt}）" if prompt else "")
 
 
-def worktrees():
-    records = output("git", "worktree", "list", "--porcelain", "-z")
-    for record in records.rstrip(b"\0").split(b"\0\0"):
-        fields = {}
-        for line in record.split(b"\0"):
-            key, _, value = line.partition(b" ")
-            fields[key] = value
-        issue = re.fullmatch(rb"refs/heads/issue-([0-9]+)", fields.get(b"branch", b""))
-        if not issue or b"prunable" in fields:
-            continue
-        head = fields[b"HEAD"].decode()
-        revision = head[:8] if head.strip("0") else "初回コミット前"
-        changes = output(
-            "git",
-            "-C",
-            os.fsdecode(fields[b"worktree"]),
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "-z",
-            "--no-renames",
-            "--untracked-files=normal",
-        )
-        count = changes.count(b"\0")
-        yield f"#{issue[1].decode()}  {revision}  変更 {count} 件"
+def issues():
+    for number, head, changes in worktrees():
+        yield f"#{number}  {head[:8] if head else '初回コミット前'}  変更 {changes} 件"
 
 
 def main():
@@ -94,7 +69,7 @@ def main():
         ),
         (
             "issue-<番号> の作業ツリー（実行中とは限りません）",
-            worktrees,
+            issues,
             "Git リポジトリと作業ツリー",
         ),
     ]:
@@ -102,7 +77,7 @@ def main():
         try:
             for line in list(read()) or ["該当なし"]:
                 print("  " + line)
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        except (*FAILURES, TypeError):
             print(f"  取得失敗。{hint}を確認してください。")
             failed = True
     return int(failed)
