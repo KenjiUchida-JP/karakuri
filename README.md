@@ -158,4 +158,4 @@ sh ~/tools/harness/install.sh --update
 uv run --no-project --offline python -B -m unittest discover -s tests
 ```
 
-テストは一時ディレクトリと模擬 GitHub 応答を使う。`core/GUIDE.md` などから Skill へのリンクは配布元の `../skills/` で書き、導入時に `../.agents/skills/` へ置き換える。新規導入直後は方針とレビュー基準が未記入のため、書類検査は初期設定が終わるまで失敗する。
+テストは一時ディレクトリと模擬 GitHub 応答を使う。develop と main への PR では、[GitHub Actions](.github/workflows/test.yml) が対応する最小の Python と新しい Python の両方で同じテストを実行する。`core/GUIDE.md` などから Skill へのリンクは配布元の `../skills/` で書き、導入時に `../.agents/skills/` へ置き換える。新規導入直後は方針とレビュー基準が未記入のため、書類検査は初期設定が終わるまで失敗する。
