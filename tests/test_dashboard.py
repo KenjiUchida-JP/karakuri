@@ -148,6 +148,18 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Read    note.md\n", result.stdout)
         self.assertNotIn("PRIVATE", result.stdout + result.stderr)
 
+    def test_descriptions_of_other_tools_are_hidden(self):
+        self.init("issue-42")
+        self.log(
+            self.use("mcp__tracker__create", 3, description="PRIVATE"),
+            self.use("TaskCreate", 2, description="PRIVATE"),
+            self.use("Agent", 1, description="独立レビュー", prompt="PRIVATE"),
+        )
+        output = self.dashboard([LIVE]).stdout
+        self.assertIn("Agent   独立レビュー\n", output)
+        self.assertIn("mcp__tracker__create\n", output)
+        self.assertNotIn("PRIVATE", output)
+
     def test_command_name_is_shown_without_arguments(self):
         self.init("issue-42")
         script = self.project / "tools/check"
@@ -250,7 +262,13 @@ class TestDashboard(unittest.TestCase):
         )
 
     def test_watch_redraws_and_restores_terminal(self):
-        self.init("issue-42")
+        for stop, code in ((signal.SIGINT, 0), (signal.SIGTERM, 143)):
+            with self.subTest(stop=stop):
+                self.watch_until(stop, code)
+
+    def watch_until(self, stop, code):
+        if not (self.project / ".git").exists():
+            self.init("issue-42")
         self.log(self.use("Bash", 5, description="最初の操作" + "長" * 100))
         (self.root / "sessions").write_text(json.dumps([LIVE]))
         master, slave = pty.openpty()
@@ -287,8 +305,8 @@ class TestDashboard(unittest.TestCase):
         self.assertNotIn("長" * 20, screen)
         self.log(self.use("Bash", 1, description="次の操作"))
         wait_for("次の操作")
-        os.killpg(process.pid, signal.SIGINT)
-        self.assertEqual(process.wait(timeout=15), 0)
+        os.killpg(process.pid, stop)
+        self.assertEqual(process.wait(timeout=15), code)
         wait_for("\x1b[?1049l")
         self.assertNotIn("Traceback", screen)
 

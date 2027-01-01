@@ -13,10 +13,15 @@ def output(*command):
 
 def entries():
     """登録済みの作業ツリーの情報を、メインの作業ツリーから順に返す。"""
-    records = output("git", "worktree", "list", "--porcelain", "-z")
-    for record in records.rstrip(b"\0").split(b"\0\0"):
+    command = ("git", "worktree", "list", "--porcelain")
+    try:
+        end, records = b"\0", output(*command, "-z")
+    except subprocess.CalledProcessError:
+        # Git 2.36 より前には -z がない。
+        end, records = b"\n", output(*command)
+    for record in records.rstrip(end).split(end * 2):
         fields = {}
-        for line in record.split(b"\0"):
+        for line in record.split(end):
             key, _, value = line.partition(b" ")
             fields[key] = value
         yield fields

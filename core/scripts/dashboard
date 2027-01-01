@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -131,7 +132,9 @@ def operation(item, cwd):
         except ValueError:
             target = Path(path).name
     else:
-        target = data.get("description") or ""
+        # ほかのツールでは、説明の欄に Issue の本文などが入ることがある。
+        described = item["name"] in ("Bash", "Agent", "Task")
+        target = (data.get("description") or "") if described else ""
         if item["name"] == "Bash":
             target = f"{command_name(data['command'], cwd)}  {target}".strip()
     return f"{clean(item['name']):<6}  {clean(target)}".rstrip()
@@ -251,6 +254,7 @@ def fit(line, width):
 
 def watch(seconds):
     # 別画面に切り替えてカーソルを隠し、終了時に戻す。
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     sys.stdout.write("\033[?1049h\033[?25l")
     try:
         while True:

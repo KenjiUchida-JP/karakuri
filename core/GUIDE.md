@@ -164,7 +164,7 @@ Milestone の実行中に Issue を別の段階へ移すか Milestone を閉じ�
 
 ### 作業ツリーの名前
 
-Claude Code の担当の作業ツリーは `.claude/worktrees/issue-<番号>` に作る。Claude Code は担当の作業ツリーに `agent-<ID>` という名前を付け、変更する設定がない。そのため、進行役が起動直前に [`worktree`](scripts/worktree) で番号を控え、`.claude/settings.json` の [`WorktreeCreate` フック](https://code.claude.com/docs/en/hooks#worktreecreate)がその番号で用意する。同じ Issue の作業ツリーが残っていれば、未コミットの変更も含めて引き継ぐ。
+Claude Code の担当の作業ツリーは `.claude/worktrees/issue-<番号>` に作る。Claude Code は担当の作業ツリーに `agent-<ID>` という名前を付け、変更する設定がない。そのため、進行役が起動直前に [`worktree`](scripts/worktree) で番号と GitHub の既定ブランチを控え、`.claude/settings.json` の [`WorktreeCreate` フック](https://code.claude.com/docs/en/hooks#worktreecreate)がその番号で用意する。同じ Issue の作業ツリーが残っていれば、未コミットの変更も含めて引き継ぐ。その Issue のブランチをメインの作業ツリーで開いている間は、担当を起動できない。
 
 `.claude/settings.json` は更新の対象外である。以前から導入しているプロジェクトでは、次の `hooks` を追加してコミットする。追加するまでは `agent-<ID>` のまま動作する。
 
@@ -186,7 +186,7 @@ Claude Code の担当の作業ツリーは `.claude/worktrees/issue-<番号>` �
 ```
 
 - フックは、このプロジェクトで Claude Code が作るすべての作業ツリーに使われる。番号の予約がなければ、Claude Code が渡した名前で作る。`.worktreeinclude` と `worktree` の設定は反映されない。
-- フックで作った作業ツリーは自動では削除されない。マージ後に不要になったら `git worktree remove .claude/worktrees/issue-<番号>` で削除する。未コミットの変更が残っていれば Git が中止する。Git の除外対象のファイルは一緒に消えるため、必要なものがないか先に確かめる。
+- フックで作った担当の作業ツリーは自動では削除されない。マージ後に不要になったら `git worktree remove .claude/worktrees/issue-<番号>` で削除する。未コミットの変更が残っていれば Git が中止する。Git の除外対象のファイルは一緒に消えるため、必要なものがないか先に確かめる。
 
 ### 難易度とモデルの選択
 

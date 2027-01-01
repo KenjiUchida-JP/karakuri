@@ -25,6 +25,19 @@ class TestWorktree(unittest.TestCase):
         settings.parent.mkdir()
         settings.write_bytes((ROOT / "templates/.claude/settings.json").read_bytes())
         self.trees = self.project / ".claude/worktrees"
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        self.tool("gh", 'echo \'{"defaultBranchRef":{"name":"develop"}}\'')
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "CLAUDE_CODE_SESSION_ID": "mine",
+        }
+
+    def tool(self, name, script):
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o700)
 
     def git(self, *args, cwd=None):
         return subprocess.run(
@@ -44,16 +57,24 @@ class TestWorktree(unittest.TestCase):
         return subprocess.run(
             [SCRIPT, str(number)],
             cwd=self.project,
+            env=self.env,
             check=False,
             capture_output=True,
             text=True,
         )
 
-    def hook(self, name="agent-abc", cwd=None):
+    def hook(self, name="agent-abc", cwd=None, session="mine"):
         return subprocess.run(
             [SCRIPT, "--hook"],
             cwd=self.project,
-            input=json.dumps({"name": name, "cwd": str(cwd or self.project)}),
+            env=self.env,
+            input=json.dumps(
+                {
+                    "name": name,
+                    "cwd": str(cwd or self.project),
+                    "session_id": session,
+                }
+            ),
             check=False,
             capture_output=True,
             text=True,
@@ -67,9 +88,8 @@ class TestWorktree(unittest.TestCase):
         return self.git("branch", "--show-current", cwd=folder)
 
     def test_reserved_issue_names_folder_and_branch(self):
-        # 手元の develop が遅れていても、取得済みの開発先から始める。
+        # 手元の develop が遅れていても、最新の開発先から始める。
         self.commit(self.origin, "second")
-        self.git("fetch", "-q")
         self.assertEqual(self.reserve(42).returncode, 0)
         path = self.created(self.hook())
         self.assertEqual(path, self.trees / "issue-42")
@@ -100,6 +120,55 @@ class TestWorktree(unittest.TestCase):
         self.assertEqual(path, self.trees / "issue-44")
         self.assertEqual((path / "a.txt").read_text(), "pushed")
 
+    def test_work_starts_from_default_branch_on_github(self):
+        # 既定を変えても、手元の origin/HEAD は clone 時のままになる。
+        self.git("branch", "main", cwd=self.origin)
+        self.git("fetch", "-q")
+        self.git("remote", "set-head", "origin", "main")
+        self.commit(self.origin, "second")
+        self.commit(self.project, "ユーザーの作業中")
+        self.reserve(42)
+        path = self.created(self.hook())
+        self.assertEqual((path / "a.txt").read_text(), "second")
+        self.git("remote", "set-head", "origin", "--delete")
+        self.reserve(43)
+        path = self.created(self.hook())
+        self.assertEqual((path / "a.txt").read_text(), "second")
+
+    def test_unknown_default_branch_stops_before_start(self):
+        self.tool("gh", "echo 'HTTP 401' >&2; exit 1")
+        result = self.reserve(42)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GitHub の操作に失敗しました", result.stderr)
+        self.assertEqual(self.created(self.hook()), self.trees / "agent-abc")
+
+    def test_main_tree_is_not_given_to_worker(self):
+        self.git("switch", "-q", "-c", "issue-42")
+        self.reserve(42)
+        result = self.hook()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("メインの作業ツリー", result.stderr)
+
+    def test_other_session_does_not_take_reservation(self):
+        self.reserve(42)
+        other = self.created(self.hook(session="other"))
+        self.assertEqual(other, self.trees / "agent-abc")
+        self.assertEqual(self.created(self.hook()), self.trees / "issue-42")
+
+    def test_git_without_nul_output(self):
+        real = shutil.which("git")
+        self.tool(
+            "git",
+            'case " $* " in *" worktree list "*" -z "*) exit 129;; esac\n'
+            f'exec "{real}" "$@"',
+        )
+        self.reserve(42)
+        path = self.created(self.hook())
+        self.assertEqual(path, self.trees / "issue-42")
+        self.reserve(42)
+        self.assertEqual(self.created(self.hook()), path)
+
     def test_deleted_folder_is_recreated(self):
         self.reserve(42)
         path = self.created(self.hook())
@@ -113,7 +182,10 @@ class TestWorktree(unittest.TestCase):
         self.reserve(42)
         path = self.created(self.hook("my-work"))
         self.assertEqual(path, self.trees / "my-work")
+        self.git("switch", "-q", "-c", "feat/x", cwd=path)
         self.assertEqual(self.created(self.hook("my-work")), path)
+        nested = self.created(self.hook("feature/foo"))
+        self.assertEqual(nested, self.trees / "feature+foo")
         self.assertEqual(self.created(self.hook()), self.trees / "issue-42")
 
     def test_second_reservation_waits_for_first_start(self):
@@ -150,7 +222,12 @@ class TestWorktree(unittest.TestCase):
         (self.trees / "issue-42").mkdir(parents=True)
         (self.trees / "issue-42/mine").touch()
         self.reserve(42)
-        for result in (self.hook(), self.hook("../outside"), self.hook("")):
+        for result in (
+            self.hook(),
+            self.hook("../outside"),
+            self.hook("a//b"),
+            self.hook(""),
+        ):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
             self.assertTrue(result.stderr)
