@@ -199,14 +199,19 @@ Milestone の実行中に Issue を別の段階へ移すか Milestone を閉じ�
 
 ### 開発中の様子を見る
 
-Worker ごとの担当と直近の操作は、`/build` を実行した製品の画面で確認する。Claude Code では [`/tasks`](https://code.claude.com/docs/en/sub-agents) を開く。Claude Code のセッションと各 Issue の作業ツリーは、別の端末からも確認できる。プロジェクトのルートで次を実行する。
+Worker の詳しい様子は、`/build` を実行した製品の画面で確認する。Claude Code では [`/tasks`](https://code.claude.com/docs/en/sub-agents) を開く。Claude Code のセッション、各 Issue の作業ツリーと直近の操作は、別の端末からも確認できる。プロジェクトのルートで次を実行する。
 
 ```sh
-.harness/scripts/dashboard
-watch -n 5 .harness/scripts/dashboard
+.harness/scripts/dashboard            # 1 回だけ表示する
+.harness/scripts/dashboard --watch    # 2 秒ごとに更新する（Ctrl+C で終了）
+.harness/scripts/dashboard --watch 5  # 5 秒ごとに更新する
 ```
 
-[`.harness/scripts/dashboard`](scripts/dashboard) は [Claude Code のセッション](https://code.claude.com/docs/en/agent-view#list-sessions-as-json)の状態を表示する。`issue-<番号>` の作業ツリーごとに最新のコミット ID と未コミットの変更件数も示す。作業ツリーは担当の終了後も残るため、稼働の判定には使わない。`watch` を使うと 5 秒ごとに更新できる。GitHub への問い合わせや活動履歴の保存は行わない。
+[`.harness/scripts/dashboard`](scripts/dashboard) は [Claude Code のセッション](https://code.claude.com/docs/en/agent-view#list-sessions-as-json)の状態を表示する。`issue-<番号>` の作業ツリーごとに最新のコミット ID と未コミットの変更件数も示す。作業ツリーは担当の終了後も残るため、稼働の判定には使わない。GitHub への問い合わせや活動履歴の保存は行わない。
+
+起動中の Claude Code のセッションが `issue-<番号>` のブランチで動いていれば、最後の動きからの経過時間と直近の操作 3 件を、動きが新しい Issue から順に表示する。長い処理の実行中も経過時間は延びるため、停止したとは限らない。表示するのはツール名、ファイル名、主なコマンドの名前、担当が付けた短い説明だけである。コマンドの引数や編集の内容は、秘密情報を含むおそれがあるため表示しない。コマンド名は、`dashboard` を実行した端末で見つかるものに限る。
+
+直近の操作は、Claude Code が端末に保存している[セッションの記録](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored)から読み取る。この記録は内部形式で、更新により変わることがある。読み取れない場合はその旨を示し、セッションと作業ツリーだけを表示する。Codex と Grok の操作は対象外である。
 
 Milestone 全体の進み具合は次のコマンドで確認する。実行のたびに GitHub から取得し、記録は残さない。
 

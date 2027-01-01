@@ -107,7 +107,7 @@ MVP などを本番に出すときだけ [`/release`](skills/release/SKILL.md) �
 
 Worker は変更点・検証結果・未確認事項をメインの作業ツリーの `.reports/pr-<PR 番号>/index.html` にまとめる。ユーザーはこのレポートを読み、成果物を試して Milestone を閉じる。詳しい手順は導入先の `.harness/GUIDE.md` を参照する。
 
-Milestone の進み具合と、止まっている原因は `.harness/scripts/progress --milestone "商品検索"` で確認できる。
+Claude Code の担当が今何をしているかは、別の端末で `.harness/scripts/dashboard --watch` を実行すると確認できる。Milestone の進み具合と、止まっている原因は `.harness/scripts/progress --milestone "商品検索"` で確認できる。
 
 GitHub の操作で止まったときは `.harness/scripts/doctor` を実行する。認証、権限、通信、利用上限などの原因と対処を表示する。GitHub への書き込みは行わない。解消後に同じ `/build` で再開できる。
 
