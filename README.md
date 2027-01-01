@@ -103,11 +103,13 @@ MVP などを本番に出すときだけ [`/release`](skills/release/SKILL.md) �
 
 `/build` は着手前に GitHub で[担当権を取得](core/GUIDE.md#担当の重複を防ぐ)するため、別の端末や AI で同時に実行しても、同じ Issue の実装は重複しない。途中で強制終了すると担当権が残るので、ほかで動いていないことを確認して解放する。
 
+席を外す間に進めるときは `/build 商品検索 マージまで 留守番` と指定する。質問が出ても Issue に残し、関係しない作業を続ける。詳しくは[席を外している間に進めるとき](core/GUIDE.md#席を外している間に進めるとき)を参照する。
+
 同時に動かす Worker は 3 名まで。`/build 商品検索 並列=2` のように変更できる。途中で Issue を別の Milestone に移すか Milestone を閉じると、その Issue の新たな割り当てとマージは止まる。
 
 Worker は変更点・検証結果・未確認事項をメインの作業ツリーの `.reports/pr-<PR 番号>/index.html` にまとめる。ユーザーはこのレポートを読み、成果物を試して Milestone を閉じる。詳しい手順は導入先の `.harness/GUIDE.md` を参照する。
 
-Milestone の進み具合と、止まっている原因は `.harness/scripts/progress --milestone "商品検索"` で確認できる。
+Claude Code の担当が今何をしているかは、別の端末で `.harness/scripts/dashboard --watch` を実行すると確認できる。Milestone の進み具合と、止まっている原因は `.harness/scripts/progress --milestone "商品検索"` で確認できる。
 
 GitHub の操作で止まったときは `.harness/scripts/doctor` を実行する。認証、権限、通信、利用上限などの原因と対処を表示する。GitHub への書き込みは行わない。解消後に同じ `/build` で再開できる。
 
