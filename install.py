@@ -69,6 +69,7 @@ def files():
         "scripts/report",
         "scripts/report.html",
         "scripts/dashboard",
+        "scripts/worktree",
         "scripts/worktree_state.py",
     ):
         yield ".harness/" + name, "core/" + name

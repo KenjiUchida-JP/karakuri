@@ -162,6 +162,32 @@ Milestone の実行中に Issue を別の段階へ移すか Milestone を閉じ�
 
 `status` が `ready` でも、`local` があれば push 前の続きが残っている。`local` の `head` が PR の `head` と異なる場合や、`changes` が 0 でない場合も同じである。再開後も PR のコミット、手元の変更、判定理由のどれも変わらなければ 1 回で止め、`要判断` とする。交代前の失敗も通算し、同じ失敗は 3 回までとする。
 
+### 作業ツリーの名前
+
+Claude Code の担当の作業ツリーは `.claude/worktrees/issue-<番号>` に作る。Claude Code は担当の作業ツリーに `agent-<ID>` という名前を付け、変更する設定がない。そのため、進行役が起動直前に [`worktree`](scripts/worktree) で番号を控え、`.claude/settings.json` の [`WorktreeCreate` フック](https://code.claude.com/docs/en/hooks#worktreecreate)がその番号で用意する。同じ Issue の作業ツリーが残っていれば、未コミットの変更も含めて引き継ぐ。
+
+`.claude/settings.json` は更新の対象外である。以前から導入しているプロジェクトでは、次の `hooks` を追加してコミットする。追加するまでは `agent-<ID>` のまま動作する。
+
+```json
+{
+    "hooks": {
+        "WorktreeCreate": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "\"$CLAUDE_PROJECT_DIR\"/.harness/scripts/worktree --hook"
+                    }
+                ]
+            }
+        ]
+    }
+}
+```
+
+- フックは、このプロジェクトで Claude Code が作るすべての作業ツリーに使われる。番号の予約がなければ、Claude Code が渡した名前で作る。`.worktreeinclude` と `worktree` の設定は反映されない。
+- フックで作った作業ツリーは自動では削除されない。マージ後に不要になったら `git worktree remove .claude/worktrees/issue-<番号>` で削除する。未コミットの変更が残っていれば Git が中止する。Git の除外対象のファイルは一緒に消えるため、必要なものがないか先に確かめる。
+
 ### 難易度とモデルの選択
 
 `/breakdown` と Planner は[難易度の基準](../skills/breakdown/SKILL.md#難易度)に沿って、新しい Issue に `軽い`・`標準`・`難しい` のいずれかを付ける。既存の Issue は未指定なら `標準`、複数付いていれば整理するまで保留する。優先度やレビューの強さは変えない。
